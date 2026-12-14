@@ -1,0 +1,70 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function admin() { return signedIn() && request.auth.uid == '5RgNxmWHdFaOm2kygklVCPx7Eoc2'; }
+    function own(data) { return signedIn() && data.ownerId == request.auth.uid; }
+    function validText(value) { return value is string && value.size() > 0 && value.size() <= 4000; }
+    match /barbers/{id} {
+      allow read: if signedIn();
+      allow create, delete: if admin();
+    }
+    match /services/{id} {
+      allow read: if signedIn();
+      allow create, delete: if admin();
+    }
+    function two(n) { return n < 10 ? '0' + string(n) : string(n); }
+    function validVisit(id, d) {
+      let local = d.startAt + duration.value(5, 'h');
+      return d.startAt > request.time
+        && local.hours() in [10,12,14,16,18]
+        && local.minutes() == 0 && local.seconds() == 0 && local.nanos() == 0
+        && d.date == two(local.day()) + '.' + two(local.month()) + '.' + string(local.year())
+        && d.time == string(local.hours()) + ':00'
+        && d.barberId.matches('[^/]+')
+        && id == d.date + '_' + d.time + '_' + d.barberId;
+    }
+    match /appointments/{id} {
+      allow read: if admin() || own(resource.data);
+      allow delete: if (admin() || own(resource.data))
+        && !existsAfter(/databases/$(database)/documents/slots/$(id));
+      allow create: if own(request.resource.data)
+        && request.resource.data.keys().hasOnly(['ownerId','clientEmail','service','barber','date','time','barberId','startAt'])
+        && request.resource.data.clientEmail == request.auth.token.email
+        && validText(request.resource.data['service']) && validText(request.resource.data.barber)
+        && validVisit(id, request.resource.data)
+        && !exists(/databases/$(database)/documents/slots/$(id))
+        && existsAfter(/databases/$(database)/documents/slots/$(id));
+    }
+    match /slots/{id} {
+      allow get: if signedIn();
+      allow create: if signedIn() && request.resource.data.keys().hasOnly(['busy'])
+        && request.resource.data.busy == true
+        && !exists(/databases/$(database)/documents/appointments/$(id))
+        && existsAfter(/databases/$(database)/documents/appointments/$(id));
+      allow delete: if signedIn()
+        && !existsAfter(/databases/$(database)/documents/appointments/$(id));
+    }
+    match /reviews/{id} {
+      allow read: if admin();
+      allow delete: if admin() && !existsAfter(/databases/$(database)/documents/ratings/$(id));
+      allow create: if own(request.resource.data)
+        && request.resource.data.keys().hasOnly(['ownerId','userName','comment','rating','barberId','barberName','createdAt'])
+        && request.resource.data.userName == request.auth.token.email
+        && request.resource.data.createdAt == request.time
+        && validText(request.resource.data.comment) && validText(request.resource.data.barberName)
+        && validText(request.resource.data.barberId) && request.resource.data.rating is number
+        && request.resource.data.rating >= 1 && request.resource.data.rating <= 5
+        && getAfter(/databases/$(database)/documents/ratings/$(id)).data.rating == request.resource.data.rating;
+    }
+    match /ratings/{id} {
+      allow read: if signedIn();
+      allow delete: if admin() && !existsAfter(/databases/$(database)/documents/reviews/$(id));
+      allow create: if signedIn() && request.resource.data.keys().hasOnly(['barberId','rating'])
+        && !exists(/databases/$(database)/documents/reviews/$(id))
+        && own(getAfter(/databases/$(database)/documents/reviews/$(id)).data)
+        && request.resource.data.barberId == getAfter(/databases/$(database)/documents/reviews/$(id)).data.barberId
+        && request.resource.data.rating == getAfter(/databases/$(database)/documents/reviews/$(id)).data.rating;
+    }
+  }
+}
